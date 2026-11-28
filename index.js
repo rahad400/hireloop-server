@@ -84,7 +84,7 @@ app.get("/user", async (req, res) => {
   res.send(cursor);
 });
 
-// jobs create api
+// employer create jobs  api
 app.post("/jobs", async (req, res) => {
   // Step 1: Login user check
   const authUser = await getAuthenticatedUser(req);
@@ -108,7 +108,7 @@ app.post("/jobs", async (req, res) => {
   const jobCount = await jobs.countDocuments({ employerId: authUser.id });
   // Step 5: Free limit check
   if (!employer.premium && jobCount >= 5) {
-    return res.status(404).send({
+    return res.status(403).send({
       error: "FREE_LIMIT_REACHED",
       message:
         "You have reached your 5 free job posting limit. Please upgrade to premium.",
@@ -126,10 +126,38 @@ app.post("/jobs", async (req, res) => {
   res.send(result);
 });
 
-app.get("/jobs", async (req, res) => {
-  
+app.get("/my-jobs", async (req, res) => {
   try {
-    const query = { };
+    // Step 1: Check logged-in employer
+    const authUser = await getAuthenticatedUser(req);
+    if (!authUser) {
+      res.status(401).send({
+        error: "Pla",
+      });
+    }
+    //  Step 2: Check User role
+    if (authUser.role !== "employer") {
+      res.status(403).send({ error: "Only employer can view their jobs" });
+    }
+    // Step 3: Find olny employer's jobs
+    const result = await jobs
+      .find({ employerId: authUser.id })
+      .sort({ _id: -1 })
+      .toArray();
+    res.status(200).send(result);
+    // console.log(result)
+  } catch (error) {
+    res.status(500).send({
+      message: "Failed to fetch your jobs",
+      error: error.message,
+    });
+  }
+});
+
+// Browse jobs API
+app.get("/jobs", async (req, res) => {
+  try {
+    const query = {};
 
     const {
       search,
