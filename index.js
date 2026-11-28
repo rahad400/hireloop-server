@@ -86,9 +86,34 @@ app.get("/user", async (req, res) => {
 
 // jobs create api
 app.post("/jobs", async (req, res) => {
-  const user = await getAuthenticatedUser(req);
-  if (!user) {
-    return res.status(404).send({ error: "Please login first" });
+  // Step 1: Login user check
+  const authUser = await getAuthenticatedUser(req);
+  if (!authUser) {
+    return res.status(401).send({ error: "Please login first" });
+  }
+  // Step 2: Only employer can post jobs
+  if (authUser.role !== "employer") {
+    return res.status(403).send({ error: "Only employer can post job" });
+  }
+  // Step 3: Check user premium status
+  if (!ObjectId.isValid(authUser.id)) {
+    return res.status(400).send({ error: "Invalid user id" });
+  }
+  const employer = await user.findOne({ _id: new ObjectId(authUser.id) });
+  if (!employer) {
+    return res.status(403).send({ error: "Employer not found" });
+  }
+
+  // Step 4: Count employer's posted jobs
+  const jobCount = await jobs.countDocuments({ employerId: authUser.id });
+  // Step 5: Free limit check
+  if (!employer.premium && jobCount >= 5) {
+    return res.status(404).send({
+      error: "FREE_LIMIT_REACHED",
+      message:
+        "You have reached your 5 free job posting limit. Please upgrade to premium.",
+      jobCount,
+    });
   }
   const job = req.body;
   if (!job || typeof job !== "object" || Array.isArray(job)) {
@@ -96,18 +121,15 @@ app.post("/jobs", async (req, res) => {
       .status(400)
       .send({ error: "Request body must be a JSON object" });
   }
-  job.employerId = user.id;
+  job.employerId = authUser.id;
   const result = await jobs.insertOne(job);
   res.send(result);
 });
 
 app.get("/jobs", async (req, res) => {
-  const user = await getAuthenticatedUser(req);
-  if (!user) {
-    return req.status(404).send({ error: "Please login first" });
-  }
+  
   try {
-    const query = { employerId: user.id };
+    const query = { };
 
     const {
       search,
@@ -118,7 +140,6 @@ app.get("/jobs", async (req, res) => {
       company,
       frequency,
       isRemote,
-      employerId,
     } = req.query;
 
     // Search by title, responsibilities, requirements
