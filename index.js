@@ -1,4 +1,4 @@
-import express from "express";
+import express, { application } from "express";
 import cors from "cors";
 import "dotenv/config";
 import { MongoClient, ObjectId } from "mongodb";
@@ -345,6 +345,7 @@ app.post("/application", async (req, res) => {
     jobTitle: job.title,
     company: job.company,
     appliedAt: new Date().toISOString(),
+    status: "applied",
     dedupeKey: `${userId}:${jobId}`,
   };
 
@@ -373,6 +374,97 @@ app.get("/application", async (req, res) => {
     .sort({ _id: -1 })
     .toArray();
   res.send(result);
+});
+
+// Update application status
+app.patch("/application/:id/status", async (req, res) => {
+  try {
+    // Step 1: Check logged-in user
+    const authUser = await getAuthenticatedUser(req);
+    if (!authUser) {
+      return res.status(401).send({
+        error: "You must be Sign In",
+      });
+    }
+
+    // Step 2: Check employer role
+    if (authUser.role !== "employer") {
+      return res.status(403).send({
+        error: "Only employers can update application status.",
+      });
+    }
+    // Step 3: Validate application ID
+    const id = req.params.id;
+    if (!ObjectId.isValid(id)) {
+      return res.status(400).send({
+        error: "Invalid application ID.",
+      });
+    }
+    // Step 4: Get new status
+
+    const { status } = req.body;
+    const allowedStatus = [
+      "reviewing",
+      "interview",
+      "offer",
+      "selected",
+      "rejected",
+    ];
+
+    if (!allowedStatus.includes(status)) {
+      return res.status(400).send({
+        error: "Invalid application stutas",
+      });
+    }
+    // Step 5: Find application
+    const application = await applications.findOne({ _id: new ObjectId(id) });
+    if (!application) {
+      return res.status(404).send({
+        error: "Aplication not found",
+      });
+    }
+    // Step 6: Find the related job
+
+    const job = await jobs.findOne({
+      _id: new ObjectId(application.jobId),
+    });
+
+    if (!job) {
+      return res.status(404).send({
+        error: "Job not found.",
+      });
+    }
+
+    // Step 7: Check job ownership
+    if (job.employerId !== authUser.id) {
+      return res.status(403).send({
+        error: "You cannot update this application.",
+      });
+    }
+
+    // Step 8: Update application status
+
+    const result = await applications.updateOne(
+      {
+        _id: new ObjectId(id),
+      },
+      {
+        $set: {
+          status,
+          updatedAt: new Date().toISOString(),
+        },
+      },
+      res.send({
+        success: true,
+        message: "Application status updated successfully.",
+        result,
+      }),
+    );
+  } catch (error) {
+     return res.status(500).send({
+      error: "Failed to update application status.",
+    });
+  }
 });
 
 // count and apply limite
@@ -420,39 +512,128 @@ app.get("/save", async (req, res) => {
 
 // payments API
 app.post("/payments/payment-verify", async (req, res) => {
-  const { sessionId } = req.body;
+  try {
+    const { sessionId } = req.body;
 
-  const { status, metadata, customer_email, payment_intent, payment_status } =
-    await stripe.checkout.sessions.retrieve(sessionId);
-
-  if (status === "complete" && payment_status === "paid") {
-    const sessionQury = { sessionId };
-    const existingPayment = await payments.findOne(sessionQury);
-    if (existingPayment) {
-      return res.send({ status: false, message: "Alrady verified payment" });
+    if (!sessionId) {
+      return res.status(400).send({
+        status: false,
+        message: "Session ID is required",
+      });
     }
+
+    // Step 1: Retrieve Stripe session
+    const checkoutSession = await stripe.checkout.sessions.retrieve(sessionId);
+
+    const { status, metadata, customer_email, payment_intent, payment_status } =
+      checkoutSession;
+
+    // Step 2: Check payment status
+    if (status !== "complete" || payment_status !== "paid") {
+      return res.status(400).send({
+        status: false,
+        message: "Payment verification failed",
+      });
+    }
+
+    // Step 3: Get user ID and payment purpose
+    const userId = metadata?.userId;
+    const purpose = metadata?.purpose || "candidate_growth";
+
+    if (!userId || !ObjectId.isValid(userId)) {
+      return res.status(400).send({
+        status: false,
+        message: "Invalid user ID",
+      });
+    }
+
+    // Step 4: Find user
+    const existingUser = await user.findOne({
+      _id: new ObjectId(userId),
+    });
+
+    if (!existingUser) {
+      return res.status(404).send({
+        status: false,
+        message: "User not found",
+      });
+    }
+
+    // Step 5: Check Employer payment purpose
+    if (purpose === "employer_premium") {
+      if (existingUser.role !== "employer") {
+        return res.status(403).send({
+          status: false,
+          message: "Only employers can activate employer premium",
+        });
+      }
+    }
+
+    // Step 6: Check duplicate payment
+    const existingPayment = await payments.findOne({ sessionId });
+
+    if (existingPayment) {
+      // Ensure premium is active even if a previous request
+      // saved the payment but failed to update the user.
+      await user.updateOne(
+        { _id: new ObjectId(userId) },
+        { $set: { premium: true } },
+      );
+
+      return res.send({
+        status: true,
+        message: "Payment already verified",
+      });
+    }
+
+    // Step 7: Save payment information
     const payment = {
       sessionId,
       status,
-      userId: metadata.userId,
+      userId,
+      purpose,
       payment_date: new Date(),
       customer_email,
       payment_status,
       payment_intent,
     };
+
     const result = await payments.insertOne(payment);
-    const updateDoc = {
-      $set: {
-        premium: true,
-      },
-    };
+
+    // Step 8: Activate premium
     const updateUser = await user.updateOne(
-      { _id: new ObjectId(metadata.userId) },
-      updateDoc,
+      { _id: new ObjectId(userId) },
+      {
+        $set: {
+          premium: true,
+        },
+      },
     );
-    return res.send({ status: true, result, updateUser });
+
+    if (updateUser.matchedCount === 0) {
+      return res.status(404).send({
+        status: false,
+        message: "User not found",
+      });
+    }
+
+    return res.send({
+      status: true,
+      message:
+        purpose === "employer_premium"
+          ? "Employer premium activated successfully"
+          : "Candidate premium activated successfully",
+      result,
+      updateUser,
+    });
+  } catch (error) {
+    console.error("Payment verification error:", error);
+
+    return res.status(500).send({
+      status: false,
+      message: "Internal server error",
+    });
   }
-  return res.send({ status: false, message: "Payment verification failed" });
 });
 
 app.get("/user/:id/premium", async (req, res) => {
