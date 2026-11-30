@@ -3,7 +3,7 @@ import cors from "cors";
 import "dotenv/config";
 import { MongoClient, ObjectId } from "mongodb";
 import Stripe from "stripe";
-
+import adminRoutes from "./routes/adminRoute.js";
 const app = express();
 const port = process.env.PORT || 8000;
 // middleware
@@ -780,6 +780,14 @@ app.get("/user/:id/premium", async (req, res) => {
 
   return res.send(result);
 });
+
+app.use(
+  "/admin",
+  adminRoutes({
+    getAuthenticatedUser,
+    authBaseUrl,
+  }),
+);
 app.get("/", (req, res) => {
   res.send("hello Hireloop-Server");
 });
