@@ -84,6 +84,60 @@ app.get("/user", async (req, res) => {
   res.send(cursor);
 });
 
+// admin: get all user
+
+app.get("/admin/users", async (req, res) => {
+  try {
+    // Step 1: check sign in user
+    const authUser = await getAuthenticatedUser(req);
+    if (!authUser) {
+     return res.status(401).send({
+        error: "Please Sign In first",
+      });
+    }
+    // Step 2: Only admin can access
+    if (authUser.role !== "admin") {
+     return res.status(403).send({ error: "Only Admin can view users." });
+    }
+    // Step 3: Get users from MongoDB
+    const users = await user
+      .find(
+        {},
+        {
+          projection: {
+            name: 1,
+            email: 1,
+            role: 1,
+            image: 1,
+            createdAt: 1,
+            banned: 1,
+            banReason: 1,
+            banExpires: 1,
+          },
+        },
+      )
+      .sort({ createdAt: -1 })
+      .toArray();
+
+    // Step 4: Convert MongoDB _id to string id
+
+    const formatedUser = users.map((user) => ({
+      id: user._id.toString(),
+      name: user.name,
+      email: user.email,
+      role: user.role,
+      image: user.image ?? "",
+      createdAt: user.createdAt,
+      banned: user.banned ?? false,
+      banReason: user.banReason ?? null,
+      banExpires: user.banExpires ?? null,
+    }));
+
+    res.status(200).send(formatedUser);
+  } catch (error) {
+    res.status(500).send({ error: "Failed to fatch users" });
+  }
+});
 // employer create jobs  api
 app.post("/jobs", async (req, res) => {
   // Step 1: Login user check
@@ -404,11 +458,12 @@ app.patch("/application/:id/status", async (req, res) => {
 
     const { status } = req.body;
     const allowedStatus = [
-      "reviewing",
-      "interview",
-      "offer",
-      "selected",
-      "rejected",
+      "Applied",
+      "Reviewing",
+      "Interview",
+      "Offered",
+      "Selected",
+      "Rejected",
     ];
 
     if (!allowedStatus.includes(status)) {
@@ -454,14 +509,15 @@ app.patch("/application/:id/status", async (req, res) => {
           updatedAt: new Date().toISOString(),
         },
       },
-      res.send({
-        success: true,
-        message: "Application status updated successfully.",
-        result,
-      }),
     );
+
+    const updatedApplication = await applications.findOne({
+      _id: new ObjectId(id),
+    });
+
+    return res.send(updatedApplication);
   } catch (error) {
-     return res.status(500).send({
+    return res.status(500).send({
       error: "Failed to update application status.",
     });
   }
@@ -479,6 +535,78 @@ app.get("/application/count", async (req, res) => {
   }
   const count = await applications.countDocuments(query);
   res.send({ count: count });
+});
+
+// employer: show applicants for one of their own jobs
+app.get("/employer/applications", async (req, res) => {
+  const user = await getAuthenticatedUser(req);
+  if (!user) {
+    return res.status(401).send({ error: "You must be signed in." });
+  }
+  if (user.role !== "employer") {
+    return res
+      .status(403)
+      .send({ error: "Only employers can view applicants." });
+  }
+
+  const { jobId } = req.query;
+  if (typeof jobId !== "string" || !ObjectId.isValid(jobId)) {
+    return res.status(400).send({ error: "A valid jobId is required" });
+  }
+
+  const job = await jobs.findOne({ _id: new ObjectId(jobId) });
+  if (!job) {
+    return res.status(404).send({ error: "Job not found" });
+  }
+  if (job.employerId !== user.id) {
+    return res.status(403).send({ error: "This job is not yours" });
+  }
+
+  const result = await applications.find({ jobId }).sort({ _id: -1 }).toArray();
+  res.send(result);
+});
+
+// employer: update one applicant's status
+app.patch("/employer/applications/:id", async (req, res) => {
+  const user = await getAuthenticatedUser(req);
+  if (!user) {
+    return res.status(401).send({ error: "You must be signed in." });
+  }
+  if (user.role !== "employer") {
+    return res
+      .status(403)
+      .send({ error: "Only employers can update applicants." });
+  }
+
+  const { id } = req.params;
+  if (!ObjectId.isValid(id)) {
+    return res.status(400).send({ error: "Invalid application id" });
+  }
+
+  const status = req.body?.status;
+  const allowed = [
+    "Applied",
+    "Under Review",
+    "Shortlisted",
+    "Rejected",
+    "Offered",
+  ];
+  if (!allowed.includes(status)) {
+    return res.status(400).send({ error: "Invalid status" });
+  }
+
+  const application = await applications.findOne({ _id: new ObjectId(id) });
+  if (!application) {
+    return res.status(404).send({ error: "Application not found" });
+  }
+
+  const job = await jobs.findOne({ _id: new ObjectId(application.jobId) });
+  if (!job || job.employerId !== user.id) {
+    return res.status(403).send({ error: "This job is not yours" });
+  }
+
+  await applications.updateOne({ _id: new ObjectId(id) }, { $set: { status } });
+  res.send({ ...application, status });
 });
 
 // save jobs API
